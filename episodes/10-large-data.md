@@ -350,11 +350,58 @@ because almost all of `xarray`'s built-in operations (like `max`) work on Dask a
 
 If we wanted to chunk and parallelise code involving operations
 that aren't built into `xarray`
-(e.g. an interpolation routine from the SciPy library)
+(e.g. a smoothing or interpolation routine from the SciPy library)
 we'd first need to use the `apply_ufunc` or `map_blocks` function
 to make those operations "Dask-aware".
-There's an [xarray tutorial](https://docs.xarray.dev/en/stable/examples/apply_ufunc_vectorize_1d.html)
-that explains how to do this.
+
+For example, because `ds["pr"]` is chunked only along `time` (so every chunk
+contains the full `lat` and `lon` grid), we can apply a 2D spatial Gaussian
+filter from `scipy.ndimage` independently to each time chunk using
+[`xr.map_blocks`](https://docs.xarray.dev/en/stable/generated/xarray.map_blocks.html):
+
+```python
+from scipy.ndimage import gaussian_filter
+
+
+def spatial_smooth(block, sigma=1.0):
+    """Apply a 2D spatial Gaussian filter to each time chunk."""
+    smoothed = gaussian_filter(block.values, sigma=(0, sigma, sigma))
+    return xr.DataArray(
+        smoothed,
+        coords=block.coords,
+        dims=block.dims,
+        attrs=block.attrs,
+        name=block.name,
+    )
+
+
+pr_smooth = xr.map_blocks(
+    spatial_smooth,
+    ds["pr"],
+    kwargs={"sigma": 1.0},
+    template=ds["pr"],
+)
+```
+
+Notice three key points when using `map_blocks`:
+
+1. The wrapped function receives a single chunk as an `xarray.DataArray` (or
+   `Dataset`) and must return an `xarray` object with matching coordinates and
+   dimensions.
+2. Each chunk must contain all of the data needed by the function along the
+   axis being processed — here `lat` and `lon` are unchunked and `sigma` is `0`
+   along `time`, so chunk boundaries introduce no edge artefacts. If your
+   function operates along `time` instead, you would first rechunk so `time` is
+   a single chunk (e.g. `ds["pr"].chunk({"time": -1, "lat": 90})`).
+3. Passing `template=ds["pr"]` specifies the output dimensions, coordinates,
+   and chunking up front so Dask builds the task graph lazily without running
+   `spatial_smooth` eagerly; nothing is computed until you call `.compute()`
+   (or save the result to disk).
+
+For further examples, see the
+[xarray `apply_ufunc` tutorial](https://docs.xarray.dev/en/stable/examples/apply_ufunc_vectorize_1d.html)
+and the
+[NCAR ESDS `map_blocks` vertical interpolation example](https://ncar.github.io/esds/posts/2021/map_blocks_example/index.html).
 
 ::::::::::::::::::::::::::::::::::::::::::::::::::
 
